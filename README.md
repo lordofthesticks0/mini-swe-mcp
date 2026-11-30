@@ -2,13 +2,11 @@
 
 A [`mini-swe-agent`](https://github.com/SWE-agent/mini-swe-agent) harness exposed as a stateless MCP server with a built-in single-user OAuth 2.0 backend and optional [RTK](https://www.rtk-ai.app/docs/) output filtering.
 
-Instead of bundling its own LLM loop, your MCP client (e.g. Claude) acts as the model while this server provides `mini-swe-agent`'s exact environment, tool, observation format, and system prompt:
+Instead of bundling its own LLM loop, your MCP client (e.g. Claude) acts as the model while this server provides `mini-swe-agent`'s exact environment, tool, and observation format:
 
 ```
 MCP client ──OAuth──▶ /authorize (one password) ──▶ bearer token ──▶ POST /mcp
                                                                          │
-                       instructions: mini.yaml system prompt ◀───────────┤
-                       prompt "solve": mini.yaml instance prompt         │
                        tool "bash" ──▶ (optional rtk rewrite) ──▶ bash -lc (detached pgid)
                                                                          │
                        JSON observation { returncode, output } ◀─────────┘
@@ -17,7 +15,6 @@ MCP client ──OAuth──▶ /authorize (one password) ──▶ bearer token
 ## What makes it `mini-swe-agent`
 
 - **Single `bash` tool**: matches `mini-swe-agent`'s `BASH_TOOL` (`{ command }`, plus optional `timeout` and optional `raw` when `rtk_enabled` is on). No custom file-edit tools — files are viewed and edited via standard bash (`nl`, `sed`, `cat <<'EOF'`).
-- **`mini.yaml` system prompt**: sent automatically via MCP server `instructions` (adapted for interactive MCP use without the `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` exit sentinel), including live `<system_information>` (`uname`), workflow rules, subshell reminders, and `cat`/`sed`/`nl` examples. Also exposed as an MCP prompt `solve` taking `task`.
 - **`LocalEnvironment` execution**: every command runs in a fresh, non-persistent subshell (`bash -lc`) in its own process group (`detached: true` + `kill(-pid, SIGKILL)` on timeout so child processes are never orphaned), with `mini.yaml`'s environment variables (`PAGER=cat`, `MANPAGER=cat`, `LESS=-R`, `PIP_PROGRESS_BAR=off`, `TQDM_DISABLE=1`, plus `GIT_PAGER=cat`, `TERM=dumb`, `NO_COLOR=1`).
 - **`mini.yaml` JSON observation format**: returns `{ "returncode": 0, "output": "..." }`, or `{ "returncode": 0, "output_head": "...", "output_tail": "...", "elided_chars": N, "warning": "Output too long." }` when output exceeds `MAX_OUTPUT_CHARS` (default `10000`, keeping 5,000 head + 5,000 tail chars in bounded memory), plus `exception_info` on timeout/spawn errors.
 - **Same OAuth 2.0 backend**: one password in `.env`, one baked OAuth client, PKCE S256, dynamic client registration, refresh token rotation, brute-force lockout, stateless Streamable HTTP `/mcp`.
@@ -85,13 +82,7 @@ When `"rtk_enabled": true` in `config.json`:
 2. If RTK elides output and prints `rtk recall <hash>`, the JSON observation includes `"rtk_recall": ["rtk recall <hash>"]` so the model can retrieve full output using the same `bash` tool.
 3. Passing `raw: true` skips RTK and sets `"rtk_bypassed": true`.
 
-Setting `"rtk_enabled": false` removes RTK completely from execution, the `bash` tool schema, the system prompt / `solve` prompt, and JSON observations.
-
-## MCP Prompt (`solve`)
-
-In addition to injecting `mini-swe-agent`'s system prompt via MCP `instructions`, the server registers the `solve` prompt:
-
-- `solve(task)` — renders `mini.yaml`'s `instance_template` (`Please solve this issue: <task> ...`) with live `<system_information>`, workflow instructions, command examples, and RTK guidance (when enabled).
+Setting `"rtk_enabled": false` removes RTK completely from execution, the `bash` tool schema, and JSON observations.
 
 ## OAuth backend
 
@@ -127,7 +118,17 @@ POST /oauth/revoke                           → drops the token
 }
 ```
 
-Optional keys in `config.json`: `cwd`, `timeout`, `max_output_chars`, `max_raw_output_chars`.
+Optional keys in `config.json`: `cwd`, `timeout`, `max_output_chars`, `max_raw_output_chars`, `descriptions`.
+
+`descriptions` lets you override the `bash` tool and parameter descriptions exposed to the MCP client (each key is optional and falls back to the built-in default):
+
+| key | |
+| --- | --- |
+| `tool` | Base description of the `bash` tool. |
+| `rtk` | Suffix appended to `tool` when `rtk_enabled` is `true` (set to `""` to omit). |
+| `command` | Description of the `command` parameter. |
+| `raw` | Description of the `raw` parameter (used when `rtk_enabled` is `true`). |
+| `timeout` | Description of the `timeout` parameter; `{timeout}` is replaced with the effective default timeout in seconds. |
 
 Environment variables (`.env`):
 
@@ -148,9 +149,8 @@ Environment variables (`.env`):
 
 ```
 src/config.ts       config.json + env loading & validation
-src/prompts.ts      mini-swe-agent mini.yaml system & instance prompt templates
 src/environment.ts  LocalEnvironment execution, process-group kill, RTK rewrite, JSON observation formatter
-src/mcp.ts          McpServer with mini-swe-agent instructions, bash tool, and solve prompt
+src/mcp.ts          McpServer with bash tool
 src/oauth.ts        OAuth 2.0 authorization server (PKCE S256, DCR, tokens, lockout)
 src/index.ts        Bun.serve HTTP router, bearer auth, stateless Streamable HTTP MCP transport
 ```

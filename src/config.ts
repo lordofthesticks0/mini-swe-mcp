@@ -1,6 +1,14 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+
+export type ToolDescriptions = {
+  tool: string;
+  rtk: string;
+  command: string;
+  raw: string;
+  timeout: string;
+};
 
 export type Config = {
   host: string;
@@ -20,6 +28,7 @@ export type Config = {
   maxOutputChars: number;
   maxRawOutputChars: number;
   tokenTtlSeconds: number;
+  descriptions: ToolDescriptions;
 };
 
 type FileConfig = {
@@ -33,12 +42,40 @@ type FileConfig = {
   timeout?: number;
   max_output_chars?: number;
   max_raw_output_chars?: number;
+  descriptions?: Partial<Record<keyof ToolDescriptions, string>>;
+};
+
+export const DEFAULT_DESCRIPTIONS: ToolDescriptions = {
+  tool:
+    "Execute a bash command in a fresh, non-persistent subshell. " +
+    "Prefix with `cd /path/to/dir && ...` or `VAR=val ...` when needed. " +
+    "Returns JSON with `returncode` and `output` (or `output_head`, `output_tail`, `elided_chars`, `warning` if truncated).",
+  rtk:
+    "Output may be condensed by RTK; when RTK elides output, `rtk_recall` gives the `rtk recall <hash>` command to inspect it, or pass `raw: true` to bypass RTK.",
+  command: "The bash command to execute",
+  raw: "Bypass RTK and return unfiltered output (larger truncation cap).",
+  timeout: "Kill the command process group after this many seconds (default {timeout}).",
+};
+
+const DEFAULT_FILE_CONFIG: FileConfig = {
+  url: "https://example.com",
+  host: "0.0.0.0",
+  port: 8080,
+  allowed_redirects: [],
+  allow_any_redirect: false,
+  rtk_enabled: true,
+  descriptions: { ...DEFAULT_DESCRIPTIONS },
 };
 
 const CONFIG_PATH = resolve(process.env.CONFIG_PATH?.trim() || "config.json");
 
 function readFileConfig(): FileConfig {
-  if (!existsSync(CONFIG_PATH)) return {};
+  if (!existsSync(CONFIG_PATH)) {
+    mkdirSync(dirname(CONFIG_PATH), { recursive: true });
+    writeFileSync(CONFIG_PATH, `${JSON.stringify(DEFAULT_FILE_CONFIG, null, 2)}\n`, "utf8");
+    console.log(`[shell-mcp] Generated default config at ${CONFIG_PATH}`);
+    return DEFAULT_FILE_CONFIG;
+  }
   try {
     const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as FileConfig;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -82,6 +119,23 @@ function list(name: string): string[] {
     .filter(Boolean);
 }
 
+function resolveDescriptions(
+  raw: FileConfig["descriptions"],
+  timeoutSeconds: number,
+): ToolDescriptions {
+  const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const str = (key: keyof ToolDescriptions): string =>
+    typeof obj[key] === "string" ? obj[key] : DEFAULT_DESCRIPTIONS[key];
+
+  return {
+    tool: str("tool"),
+    rtk: str("rtk"),
+    command: str("command"),
+    raw: str("raw"),
+    timeout: str("timeout").replaceAll("{timeout}", String(timeoutSeconds)),
+  };
+}
+
 export function loadConfig(): Config {
   const file = readFileConfig();
 
@@ -103,6 +157,8 @@ export function loadConfig(): Config {
     positive(file.max_raw_output_chars) ??
     num("MAX_RAW_OUTPUT_CHARS", num("MAX_RAW_OUTPUT_BYTES", 65_536));
 
+  const shellTimeoutSeconds = positive(file.timeout) ?? num("SHELL_TIMEOUT", 60);
+
   return {
     host: file.host?.trim() || process.env.HOST?.trim() || "127.0.0.1",
     port,
@@ -116,10 +172,11 @@ export function loadConfig(): Config {
     allowAnyRedirect: file.allow_any_redirect === true,
     rtkEnabled: typeof file.rtk_enabled === "boolean" ? file.rtk_enabled : true,
     shellWorkdir: file.cwd?.trim() || process.env.SHELL_WORKDIR?.trim() || homedir(),
-    shellTimeoutSeconds: positive(file.timeout) ?? num("SHELL_TIMEOUT", 60),
+    shellTimeoutSeconds,
     rtkBin: process.env.RTK_BIN?.trim() || "rtk",
     maxOutputChars,
     maxRawOutputChars,
     tokenTtlSeconds: num("TOKEN_TTL", 12 * 60 * 60),
+    descriptions: resolveDescriptions(file.descriptions, shellTimeoutSeconds),
   };
 }
