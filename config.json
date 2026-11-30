@@ -1,0 +1,8 @@
+{
+  "url": "https://named-kingston-dimensions-map.trycloudflare.com",
+  "host": "0.0.0.0",
+  "port": 8080,
+  "allowed_redirects": [],
+  "allow_any_redirect": true,
+  "rtk_enabled": true
+}
